@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Alexander D. Kanevskiy <kad@kad.name>
+# SPDX-License-Identifier: MIT
+
+CIRCUITPY_WIFI_SSID = "your-network"
+CIRCUITPY_WIFI_PASSWORD = "your-password"
+
+RFC2217_UART0_PORT = 2217
+RFC2217_UART1_PORT = 2218

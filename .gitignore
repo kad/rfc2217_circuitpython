@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Alexander D. Kanevskiy <kad@kad.name>
+# SPDX-License-Identifier: MIT
+
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.venv/
+settings.toml

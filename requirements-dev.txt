@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Alexander D. Kanevskiy <kad@kad.name>
+# SPDX-License-Identifier: MIT
+
+pyserial>=3.5
+pytest>=7
+ruff>=0.9

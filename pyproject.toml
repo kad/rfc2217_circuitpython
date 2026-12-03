@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Alexander D. Kanevskiy <kad@kad.name>
+# SPDX-License-Identifier: MIT
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py39"
