@@ -22,6 +22,11 @@ def frame(command, value=b"", server=False):
 class Port:
     write_space = 8192
 
+    def __setattr__(self, name, value):
+        if name in ("dtr", "rts") and "events" in self.__dict__:
+            self.events.append((name, value))
+        super().__setattr__(name, value)
+
     def __init__(self):
         self.baudrate = 115200
         self.bits = 8
@@ -353,3 +358,49 @@ def test_real_pyserial_dual_uart_client():
             assert ports[0].cts_flow and ports[0].rts_flow
             hardware.write(b"hardware flow")
             assert hardware.read(13) == b"hardware flow"
+
+
+def test_esptool_classic_and_hard_reset():
+    loader_module = pytest.importorskip("esptool.loader")
+    reset_module = pytest.importorskip("esptool.reset")
+    with running_server() as (ports, numbers):
+        loader = loader_module.ESPLoader(f"rfc2217://127.0.0.1:{numbers[0]}", 115200)
+        try:
+            strategies = loader._construct_reset_strategy_sequence("default-reset")
+            assert all(
+                isinstance(item, reset_module.ClassicReset) for item in strategies
+            )
+            ports[0].events.clear()
+            strategies[0]()
+            controls = [
+                event for event in ports[0].events if event[0] in ("dtr", "rts")
+            ]
+            assert controls == [
+                ("dtr", False),
+                ("rts", True),
+                ("dtr", False),
+                ("dtr", True),
+                ("rts", False),
+                ("dtr", True),
+                ("dtr", False),
+            ]
+            ports[0].events.clear()
+            reset_module.HardReset(loader._port)()
+            controls = [
+                event for event in ports[0].events if event[0] in ("dtr", "rts")
+            ]
+            assert controls == [
+                ("rts", True),
+                ("dtr", False),
+                ("rts", False),
+                ("dtr", False),
+            ]
+            loader._set_port_baudrate(921600)
+            assert ports[0].baudrate == 921600
+            loader._port.reset_input_buffer()
+            payload = bytes(range(256))
+            loader._port.timeout = 3
+            loader._port.write(payload)
+            assert loader._port.read(len(payload)) == payload
+        finally:
+            loader._port.close()

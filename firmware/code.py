@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Alexander D. Kanevskiy <kad@kad.name>
 # SPDX-License-Identifier: MIT
 
-"""Dual-UART RFC2217 server for Pico W / Pico 2 W on CircuitPython 10.3.x."""
+"""RFC2217 server for supported Wi-Fi boards on CircuitPython 10.3.x."""
 
 import os
 import time
@@ -10,8 +10,31 @@ import board
 import socketpool
 import supervisor
 import wifi
-from pico_uart import PicoUART
 from rfc2217_server import Listener
+
+
+def create_ports():
+    if board.board_id in ("raspberry_pi_pico_w", "raspberry_pi_pico2_w"):
+        from pico_uart import PicoUART
+
+        ports = []
+        try:
+            ports.append(
+                PicoUART(0, board.GP0, board.GP1, board.GP2, board.GP3, board.GP5)
+            )
+            ports.append(
+                PicoUART(1, board.GP8, board.GP9, board.GP10, board.GP11, board.GP12)
+            )
+        except Exception:
+            for port in ports:
+                port.close()
+            raise
+        return ports
+    if board.board_id in ("makergo_esp32c3_supermini", "lolin_c3_mini"):
+        from esp_uart import ESPUART
+
+        return [ESPUART(board.IO21, board.IO20, board.IO0, board.IO1, board.IO3)]
+    raise ValueError("Unsupported board: " + board.board_id)
 
 
 def main():
@@ -19,21 +42,15 @@ def main():
     password = os.getenv("CIRCUITPY_WIFI_PASSWORD")
     if not ssid and not wifi.radio.connected:
         raise ValueError("Set CIRCUITPY_WIFI_SSID in settings.toml")
-    tcp_ports = (
-        int(os.getenv("RFC2217_UART0_PORT", "2217")),
-        int(os.getenv("RFC2217_UART1_PORT", "2218")),
-    )
-    if any(not isinstance(port, int) or not 1 <= port <= 65535 for port in tcp_ports):
-        raise ValueError("RFC2217 ports must be integers from 1 to 65535")
-    if tcp_ports[0] == tcp_ports[1]:
-        raise ValueError("UARTs need different TCP ports")
-
-    ports = []
+    ports = create_ports()
     try:
-        ports.append(PicoUART(0, board.GP0, board.GP1, board.GP2, board.GP3, board.GP5))
-        ports.append(
-            PicoUART(1, board.GP8, board.GP9, board.GP10, board.GP11, board.GP12)
-        )
+        tcp_ports = [int(os.getenv("RFC2217_UART0_PORT", "2217"))]
+        if len(ports) == 2:
+            tcp_ports.append(int(os.getenv("RFC2217_UART1_PORT", "2218")))
+        if any(not 1 <= port <= 65535 for port in tcp_ports):
+            raise ValueError("RFC2217 ports must be integers from 1 to 65535")
+        if len(ports) == 2 and tcp_ports[0] == tcp_ports[1]:
+            raise ValueError("UARTs need different TCP ports")
         pool = socketpool.SocketPool(wifi.radio)
         while True:
             listeners = []
@@ -59,5 +76,6 @@ def main():
             port.close()
 
 
-supervisor.runtime.autoreload = False
-main()
+if __name__ == "__main__":
+    supervisor.runtime.autoreload = False
+    main()

@@ -114,7 +114,7 @@ class Session:
         command = data[1]
         value = data[2:]
         if command == 0:
-            self._reply(0, b"Pico W dual UART")
+            self._reply(0, b"CircuitPython RFC2217")
         elif command == 1 and len(value) == 4:
             requested = struct.unpack("!I", value)[0]
             if requested:
