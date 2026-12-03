@@ -127,10 +127,16 @@ updates also require Ctrl-D or a reset.
 **Use only on a trusted LAN or behind a VPN.** RFC2217 here has no authentication
 or encryption and allows clients to transmit data and reset connected targets.
 
-## Clients and ESP flashing
+## Clients
 
-Use `rfc2217://<board-ip>:2217` for the first UART and port 2218 for the
-second Pico UART.
+Use `rfc2217://<board-ip>:2217` for the first UART and
+`rfc2217://<board-ip>:2218` for the second Pico UART. If you changed the port
+settings, use those numbers instead. Each UART accepts one client at a time.
+
+### Pyserial
+
+Install pyserial with `python3 -m pip install pyserial`, then use its RFC2217
+URL handler:
 
 ```python
 import serial
@@ -138,11 +144,46 @@ import serial
 with serial.serial_for_url(
     "rfc2217://192.168.1.50:2217", baudrate=115200, timeout=2
 ) as port:
-    port.rtscts = False  # Manual RTS, suitable for ESP reset control.
     port.dtr = False
     port.rts = True
-    port.write(b"hello")
+    port.write(b"hello\n")
+    print(port.read(32))
 ```
+
+Replace the IP address with the board's address. `True` asserts RTS or DTR
+(drives the corresponding GPIO low); `False` deasserts it. Pyserial normally
+asserts both lines when opening a port, which can reset a connected target.
+
+Hardware flow control is off by default. On Pico boards, set `port.rtscts = True`
+to use automatic CTS/RTS with a wired peer; set it back to `False` for manual
+RTS. ESP32-C3 boards do not support automatic flow control. DTR remains manual
+in either mode. Manual RTS commands cannot override automatic RTS while hardware
+flow control is enabled. Change flow control and other serial settings only
+while traffic is idle; see [Supported behavior and limits](#supported-behavior-and-limits).
+
+### Miniterm
+
+Pyserial includes an interactive terminal:
+
+```sh
+python3 -m serial.tools.miniterm --rts 0 --dtr 0 rfc2217://192.168.1.50:2217 115200
+```
+
+Press Ctrl-] to exit, or Ctrl-T followed by Ctrl-H for the menu. Use `--rtscts`
+for hardware flow control on Pico boards with CTS/RTS connected. Miniterm is an
+interactive terminal, not a transparent binary pipe.
+
+### Socat and other clients
+
+Use a client that supports RFC2217, not just a TCP socket. In particular,
+`socat` with a plain `TCP` address does not negotiate RFC2217 or escape Telnet
+bytes: protocol commands can appear in the data, and binary traffic can be
+corrupted. It also cannot control the remote UART settings or modem signals.
+If an application requires a local TTY, use an RFC2217-aware TTY bridge; check
+whether that bridge forwards baud, RTS, and DTR changes before using it for
+flashing. A plain `socat` PTY-to-TCP relay does not provide those controls.
+
+### ESP flashing
 
 For ESP targets, connect RTS/DTR through the usual **two-transistor auto-reset
 circuit**, as on USB-to-UART ESP development boards. This server outputs ordinary
@@ -156,11 +197,7 @@ For example, with current esptool:
 esptool --port rfc2217://192.168.1.50:2217 --baud 115200 chip-id
 ```
 
-Leave hardware flow control disabled for esptool. On Pico boards, set
-`port.rtscts = True` to use automatic CTS/RTS with another target; set it back
-to `False` for manual RTS. ESP32-C3 boards do not support automatic flow control.
-DTR remains manual in either mode. Manual RTS commands cannot override automatic
-RTS while hardware flow control is enabled.
+Leave hardware flow control disabled for esptool.
 
 ## Supported behavior and limits
 
