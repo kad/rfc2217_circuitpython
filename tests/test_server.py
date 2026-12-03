@@ -2,11 +2,17 @@
 # SPDX-License-Identifier: MIT
 
 import errno
+import importlib.util
+import shutil
 import socket
 import struct
+import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import serial
@@ -286,9 +292,11 @@ def test_disconnect_releases_control_outputs(session):
 
 
 @contextmanager
-def running_server():
+def running_server(raw=False, raw_settings=None):
     ports = [Port(), Port()]
-    listeners = [Listener(socket, port, 0) for port in ports]
+    listeners = [
+        Listener(socket, port, 0, 0 if raw else None, raw_settings) for port in ports
+    ]
     stop = threading.Event()
     errors = []
 
@@ -304,7 +312,13 @@ def running_server():
     thread = threading.Thread(target=run)
     thread.start()
     try:
-        yield ports, [item.sock.getsockname()[1] for item in listeners]
+        numbers = [item.sock.getsockname()[1] for item in listeners]
+        if raw:
+            numbers = [
+                (number, item.raw_sock.getsockname()[1])
+                for number, item in zip(numbers, listeners)
+            ]
+        yield ports, numbers
     finally:
         stop.set()
         thread.join(timeout=3)
@@ -358,6 +372,199 @@ def test_real_pyserial_dual_uart_client():
             assert ports[0].cts_flow and ports[0].rts_flow
             hardware.write(b"hardware flow")
             assert hardware.read(13) == b"hardware flow"
+
+
+def test_raw_session_binary_backpressure_and_partial_writes():
+    port, sock = Port(), Socket()
+    session = Session(port, sock, (("baudrate", 9600),))
+    payload = b"\xff\xfd\x2c\x00\xff"
+    sock.incoming.extend(payload)
+    port.write_space = 0
+    session.step()
+    assert sock.incoming == payload
+    assert not sock.wire
+    port.write_space = 8192
+    sock.send_size = 1
+    for _ in range(len(payload)):
+        session.step()
+    assert port.received == payload
+    assert sock.wire == payload
+    session.close()
+
+
+@pytest.mark.parametrize(
+    "settings,expected",
+    [
+        (None, (115200, 8, 1, 1)),
+        (
+            (("baudrate", 9600), ("bits", 7), ("parity", 3), ("stop", 2)),
+            (9600, 7, 3, 2),
+        ),
+    ],
+)
+def test_raw_and_rfc2217_listeners_share_uart(settings, expected):
+    with running_server(raw=True, raw_settings=settings) as (ports, numbers):
+        rfc_port, raw_port = numbers[0]
+        url = f"rfc2217://127.0.0.1:{rfc_port}"
+        with serial.serial_for_url(url, baudrate=57600, timeout=2) as client:
+            client.bytesize = 7
+            client.parity = serial.PARITY_EVEN
+            client.stopbits = 2
+            client.rtscts = True
+            with socket.create_connection(("127.0.0.1", raw_port), timeout=2) as extra:
+                assert extra.recv(1) == b""
+
+        with serial.serial_for_url(f"socket://127.0.0.1:{raw_port}", timeout=3) as raw:
+            payload = bytes(range(256)) * 4
+            raw.write(payload)
+            assert raw.read(len(payload)) == payload
+            assert (
+                ports[0].baudrate,
+                ports[0].bits,
+                ports[0].parity,
+                ports[0].stop,
+            ) == expected
+            assert not ports[0].cts_flow and not ports[0].rts_flow
+            assert not ports[0].dtr and not ports[0].rts
+            with socket.create_connection(("127.0.0.1", rfc_port), timeout=2) as extra:
+                assert extra.recv(1) == b""
+            with serial.serial_for_url(
+                f"socket://127.0.0.1:{numbers[1][1]}", timeout=3
+            ) as second:
+                second.write(b"other uart")
+                assert second.read(10) == b"other uart"
+
+        with serial.serial_for_url(url, timeout=3) as client:
+            client.write(b"rfc again")
+            assert client.read(9) == b"rfc again"
+
+
+def test_socat_raw_tcp_binary():
+    if not shutil.which("socat"):
+        pytest.skip("socat not installed")
+    with running_server(raw=True) as (_, numbers):
+        payload = bytes(range(256)) * 4
+        result = subprocess.run(
+            ["socat", "-", f"TCP:127.0.0.1:{numbers[0][1]}"],
+            input=payload,
+            capture_output=True,
+            check=True,
+            timeout=5,
+        )
+        assert result.stdout == payload
+
+
+def test_raw_enabled_only_for_second_uart(monkeypatch):
+    from firmware import rfc2217_server
+
+    monkeypatch.setitem(sys.modules, "board", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "socketpool", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "supervisor", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "wifi", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "rfc2217_server", rfc2217_server)
+    spec = importlib.util.spec_from_file_location(
+        "firmware_code", Path(__file__).resolve().parents[1] / "firmware" / "code.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    reserved = [socket.socket() for _ in range(3)]
+    try:
+        for sock in reserved:
+            sock.bind(("127.0.0.1", 0))
+        numbers = [sock.getsockname()[1] for sock in reserved]
+    finally:
+        for sock in reserved:
+            sock.close()
+    monkeypatch.setenv("RFC2217_UART0_PORT", str(numbers[0]))
+    monkeypatch.setenv("RFC2217_UART1_PORT", str(numbers[1]))
+    monkeypatch.delenv("RAW_UART0_PORT", raising=False)
+    monkeypatch.setenv("RAW_UART1_PORT", str(numbers[2]))
+    monkeypatch.setenv("RAW_UART1_BAUDRATE", "9600")
+    monkeypatch.setenv("RAW_UART1_BITS", "7")
+    monkeypatch.setenv("RAW_UART1_PARITY", "O")
+    monkeypatch.setenv("RAW_UART1_STOPBITS", "2")
+
+    ports = [Port(), Port()]
+    for port in ports:
+        port.close = lambda: None
+    ready = threading.Event()
+    stop = threading.Event()
+    listeners = []
+    errors = []
+
+    def create_listener(*args):
+        listener = Listener(*args)
+        listeners.append(listener)
+        if len(listeners) == 2:
+            ready.set()
+        return listener
+
+    def sleep(seconds):
+        if stop.is_set():
+            raise KeyboardInterrupt
+        time.sleep(seconds)
+
+    monkeypatch.setattr(module, "create_ports", lambda: ports)
+    monkeypatch.setattr(module, "Listener", create_listener)
+    monkeypatch.setattr(
+        module, "socketpool", SimpleNamespace(SocketPool=lambda _: socket)
+    )
+    monkeypatch.setattr(module, "time", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(
+        module,
+        "wifi",
+        SimpleNamespace(
+            radio=SimpleNamespace(connected=True, ipv4_address="127.0.0.1"),
+            PowerManagement=SimpleNamespace(NONE="none"),
+        ),
+    )
+
+    def run():
+        try:
+            module.main()
+        except KeyboardInterrupt:
+            pass
+        except Exception as error:  # noqa: BLE001
+            errors.append(error)
+            ready.set()
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    try:
+        assert ready.wait(3)
+        assert not errors
+        assert listeners[0].raw_sock is None
+        assert listeners[1].raw_sock is not None
+        first_url = f"rfc2217://127.0.0.1:{numbers[0]}"
+        second_url = f"rfc2217://127.0.0.1:{numbers[1]}"
+        with serial.serial_for_url(second_url, baudrate=57600, timeout=3) as second:
+            second.write(b"rfc")
+            assert second.read(3) == b"rfc"
+        with (
+            serial.serial_for_url(first_url, timeout=3) as first,
+            serial.serial_for_url(f"socket://127.0.0.1:{numbers[2]}", timeout=3) as raw,
+        ):
+            payload = bytes(range(256))
+            first.write(b"first uart")
+            raw.write(payload)
+            assert first.read(10) == b"first uart"
+            assert raw.read(len(payload)) == payload
+            assert (
+                ports[1].baudrate,
+                ports[1].bits,
+                ports[1].parity,
+                ports[1].stop,
+            ) == (9600, 7, 2, 2)
+            with socket.create_connection(
+                ("127.0.0.1", numbers[1]), timeout=2
+            ) as extra:
+                assert extra.recv(1) == b""
+    finally:
+        stop.set()
+        thread.join(timeout=3)
+        assert not thread.is_alive()
+        assert not errors
 
 
 def test_esptool_classic_and_hard_reset():

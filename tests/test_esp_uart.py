@@ -142,11 +142,13 @@ def test_esp_board_selects_one_port_and_expected_pins(monkeypatch, board_id):
     assert module.create_ports() == [("21", "20", "0", "1", "3")]
     closed = []
     selected_ports = []
+    selected_raw = []
     fake_port = SimpleNamespace(close=lambda: closed.append("uart"))
 
     class FakeListener:
-        def __init__(self, pool, port, tcp_port):
+        def __init__(self, pool, port, tcp_port, raw_port, settings):
             selected_ports.append(tcp_port)
+            selected_raw.append((raw_port, settings))
 
         def step(self):
             raise KeyboardInterrupt
@@ -173,6 +175,44 @@ def test_esp_board_selects_one_port_and_expected_pins(monkeypatch, board_id):
         module.main()
     assert selected_ports == [2222]
     assert closed == ["listener", "uart"]
+    assert selected_raw == [(None, None)]
+
+    def configure(name, value):
+        setattr(fake_port, name, value)
+
+    fake_port.configure = configure
+    monkeypatch.setenv("RAW_UART0_PORT", "4222")
+    monkeypatch.setenv("RAW_UART0_BAUDRATE", "9600")
+    monkeypatch.setenv("RAW_UART0_BITS", "7")
+    monkeypatch.setenv("RAW_UART0_PARITY", "e")
+    monkeypatch.setenv("RAW_UART0_STOPBITS", "2")
+    with pytest.raises(KeyboardInterrupt):
+        module.main()
+    assert selected_raw[-1] == (
+        4222,
+        (("baudrate", 9600), ("bits", 7), ("parity", 3), ("stop", 2)),
+    )
+    assert (fake_port.baudrate, fake_port.bits, fake_port.parity, fake_port.stop) == (
+        9600,
+        7,
+        3,
+        2,
+    )
+    monkeypatch.setenv("RAW_UART0_PORT", "2222")
+    with pytest.raises(ValueError, match="distinct"):
+        module.main()
+    monkeypatch.setenv("RAW_UART0_PORT", "65536")
+    with pytest.raises(ValueError, match="TCP ports"):
+        module.main()
+    monkeypatch.setenv("RAW_UART0_PORT", "4222")
+    monkeypatch.setenv("RAW_UART0_PARITY", "mark")
+    with pytest.raises(ValueError, match="Invalid raw UART"):
+        module.main()
+
+    monkeypatch.setenv("RAW_UART0_PARITY", "N")
+    fake_port.configure = lambda name, value: None
+    with pytest.raises(ValueError, match="setting rejected"):
+        module.main()
 
 
 def test_real_esptool_with_esp_adapter(port):

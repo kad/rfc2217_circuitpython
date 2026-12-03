@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Alexander D. Kanevskiy <kad@kad.name>
 # SPDX-License-Identifier: MIT
 
-"""Bounded Telnet/RFC2217 sessions; no CircuitPython-specific imports."""
+"""Bounded RFC2217 and raw TCP sessions; no CircuitPython-specific imports."""
 
 import errno
 import struct
@@ -25,9 +25,10 @@ def would_block(error):
 class Session:
     """One exclusive client of a port implementing the hardware adapter API."""
 
-    def __init__(self, port, sock):
+    def __init__(self, port, sock, raw_settings=None):
         self.port = port
         self.sock = sock
+        self.raw = raw_settings is not None
         self.outgoing = bytearray()
         self.buffer = bytearray(512)
         self.state = 0
@@ -42,11 +43,19 @@ class Session:
         self.closed = False
         self.sock.setblocking(False)
         self.port.set_flow(False, False)
+        if self.raw:
+            self.port.dtr = False
+            self.port.rts = False
+            for name, value in raw_settings:
+                self.port.configure(name, value)
+                if getattr(self.port, name) != value:
+                    raise OSError("raw UART setting rejected: " + name)
         self.port.purge(1)
-        for option in (0, 3, COM_PORT):
-            self.local[option] = "pending"
-            self.remote[option] = "pending"
-            self._queue(bytes((IAC, WILL, option, IAC, DO, option)))
+        if not self.raw:
+            for option in (0, 3, COM_PORT):
+                self.local[option] = "pending"
+                self.remote[option] = "pending"
+                self._queue(bytes((IAC, WILL, option, IAC, DO, option)))
 
     def _queue(self, data):
         if len(self.outgoing) + len(data) > MAX_PENDING:
@@ -210,13 +219,19 @@ class Session:
             else:
                 if received == 0:
                     raise OSError("connection closed")
-                self.feed(memoryview(self.buffer)[:received])
+                data = memoryview(self.buffer)[:received]
+                if self.raw:
+                    self.port.write(data)
+                else:
+                    self.feed(data)
         self.port.service()
         if not self.suspended and len(self.outgoing) < MAX_PENDING - 1024:
             data = self.port.read(512)
             if data:
-                self._queue(data.replace(b"\xff", b"\xff\xff"))
-        if self.local.get(COM_PORT) is True or self.remote.get(COM_PORT) is True:
+                self._queue(data if self.raw else data.replace(b"\xff", b"\xff\xff"))
+        if not self.raw and (
+            self.local.get(COM_PORT) is True or self.remote.get(COM_PORT) is True
+        ):
             self.notify_modem()
         self._send()
 
@@ -235,23 +250,46 @@ class Session:
 class Listener:
     """A nonblocking TCP listener with at most one client per UART."""
 
-    def __init__(self, pool, port, tcp_port):
+    def __init__(self, pool, port, tcp_port, raw_tcp_port=None, raw_settings=None):
         self.pool = pool
         self.port = port
         self.session = None
-        self.sock = pool.socket(pool.AF_INET, pool.SOCK_STREAM)
+        self.raw_settings = (
+            raw_settings
+            if raw_settings is not None
+            else (
+                ("baudrate", 115200),
+                ("bits", 8),
+                ("parity", 1),
+                ("stop", 1),
+            )
+        )
+        self.sock = None
+        self.raw_sock = None
         try:
-            self.sock.setsockopt(pool.SOL_SOCKET, pool.SO_REUSEADDR, 1)
-            self.sock.bind(("0.0.0.0", tcp_port))
-            self.sock.listen(1)
-            self.sock.setblocking(False)
+            self.sock = self._listen(tcp_port)
+            if raw_tcp_port is not None:
+                self.raw_sock = self._listen(raw_tcp_port)
         except Exception:
-            self.sock.close()
+            if self.sock is not None:
+                self.sock.close()
             raise
 
-    def step(self):
+    def _listen(self, tcp_port):
+        sock = self.pool.socket(self.pool.AF_INET, self.pool.SOCK_STREAM)
         try:
-            client, _ = self.sock.accept()
+            sock.setsockopt(self.pool.SOL_SOCKET, self.pool.SO_REUSEADDR, 1)
+            sock.bind(("0.0.0.0", tcp_port))
+            sock.listen(1)
+            sock.setblocking(False)
+        except Exception:
+            sock.close()
+            raise
+        return sock
+
+    def _accept(self, sock, raw_settings):
+        try:
+            client, _ = sock.accept()
         except OSError as error:
             if not would_block(error):
                 raise
@@ -261,10 +299,15 @@ class Listener:
             else:
                 try:
                     client.setsockopt(self.pool.IPPROTO_TCP, self.pool.TCP_NODELAY, 1)
-                    self.session = Session(self.port, client)
+                    self.session = Session(self.port, client, raw_settings)
                 except Exception:
                     client.close()
                     raise
+
+    def step(self):
+        self._accept(self.sock, None)
+        if self.raw_sock is not None:
+            self._accept(self.raw_sock, self.raw_settings)
         if self.session is not None:
             try:
                 self.session.step()
@@ -280,3 +323,5 @@ class Listener:
                 self.session.close()
         finally:
             self.sock.close()
+            if self.raw_sock is not None:
+                self.raw_sock.close()

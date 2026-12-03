@@ -5,10 +5,11 @@ SPDX-License-Identifier: MIT
 
 # CircuitPython RFC2217 server
 
-Serial-over-TCP for CircuitPython 10.3.x. Raspberry Pi Pico W and Pico 2 W
-expose two UARTs; Maker Go ESP32-C3 Supermini and Lolin C3 Mini expose one.
-Only built-in CircuitPython modules are needed. Each UART accepts one client;
-extra connections are closed without disturbing the current owner.
+Serial-over-TCP for CircuitPython 10.3.x, with RFC2217 and optional raw TCP
+listeners. Raspberry Pi Pico W and Pico 2 W expose two UARTs; Maker Go ESP32-C3
+Supermini and Lolin C3 Mini expose one. Only built-in CircuitPython modules are
+needed. Each UART accepts one client across both protocols; extra connections
+are closed without disturbing the current owner.
 
 Both generations have two UARTs with hardware CTS/RTS and use the same pin
 assignments below. The firmware selects the RP2040 or RP2350 UART register
@@ -49,8 +50,17 @@ CTS to a driven peer RTS signal; do not leave it floating.
 Install CircuitPython 10.3.x for your board. Keep any existing Wi-Fi credentials
 in `settings.toml`; `settings.toml.example` shows the required settings. The
 optional `RFC2217_UART0_PORT` and `RFC2217_UART1_PORT` settings must be TCP port
-numbers in 1..65535. The second setting is used only on Pico W boards; the two
-Pico ports must differ.
+numbers in 1..65535. The second setting is used only on Pico W boards.
+
+Raw TCP is disabled by default. Set `RAW_UART0_PORT` and, on Pico W boards,
+`RAW_UART1_PORT` to enable it for either UART. All enabled TCP ports must be
+distinct. Set a raw port to `0` or omit it to disable that listener.
+
+For each raw UART, `RAW_UART0_BAUDRATE`, `RAW_UART0_BITS`,
+`RAW_UART0_PARITY`, and `RAW_UART0_STOPBITS` set the fixed serial format; use
+`UART1` in the names for the second Pico UART. Defaults are 115200, 8, `"N"`,
+and 1. Parity can be `"N"`, `"O"`, or `"E"`; the supported ranges are listed
+below. Invalid or unsupported raw settings stop the server at startup.
 
 ### Pico W and Pico 2 W
 
@@ -93,7 +103,9 @@ placeholders with your Wi-Fi credentials and a separate web-workflow password:
 
 ```python
 f = open("/settings.toml", "w")
-f.write('CIRCUITPY_WIFI_SSID = "YOUR_SSID"\nCIRCUITPY_WIFI_PASSWORD = "YOUR_WIFI_PASSWORD"\nCIRCUITPY_WEB_API_PASSWORD = "YOUR_WEB_PASSWORD"\n')
+f.write(
+    'CIRCUITPY_WIFI_SSID = "YOUR_SSID"\nCIRCUITPY_WIFI_PASSWORD = "YOUR_WIFI_PASSWORD"\nCIRCUITPY_WEB_API_PASSWORD = "YOUR_WEB_PASSWORD"\n'
+)
 f.close()
 ```
 
@@ -124,14 +136,16 @@ Wi-Fi power saving is disabled for lower latency, at the cost of higher power
 consumption. Filesystem auto-reload is disabled while running, so later code
 updates also require Ctrl-D or a reset.
 
-**Use only on a trusted LAN or behind a VPN.** RFC2217 here has no authentication
-or encryption and allows clients to transmit data and reset connected targets.
+**Use only on a trusted LAN or behind a VPN.** Neither RFC2217 nor raw TCP has
+authentication or encryption. Clients can transmit data; RFC2217 clients can
+also reset connected targets.
 
 ## Clients
 
 Use `rfc2217://<board-ip>:2217` for the first UART and
 `rfc2217://<board-ip>:2218` for the second Pico UART. If you changed the port
-settings, use those numbers instead. Each UART accepts one client at a time.
+settings, use those numbers instead. Each UART accepts one client at a time,
+whether it connects through RFC2217 or raw TCP.
 
 ### Pyserial
 
@@ -173,15 +187,25 @@ Press Ctrl-] to exit, or Ctrl-T followed by Ctrl-H for the menu. Use `--rtscts`
 for hardware flow control on Pico boards with CTS/RTS connected. Miniterm is an
 interactive terminal, not a transparent binary pipe.
 
-### Socat and other clients
+### Raw TCP clients
 
-Use a client that supports RFC2217, not just a TCP socket. In particular,
-`socat` with a plain `TCP` address does not negotiate RFC2217 or escape Telnet
-bytes: protocol commands can appear in the data, and binary traffic can be
-corrupted. It also cannot control the remote UART settings or modem signals.
-If an application requires a local TTY, use an RFC2217-aware TTY bridge; check
-whether that bridge forwards baud, RTS, and DTR changes before using it for
-flashing. A plain `socat` PTY-to-TCP relay does not provide those controls.
+Enable a raw listener in `settings.toml`, for example `RAW_UART0_PORT = 4000`,
+then connect with socat:
+
+```sh
+socat -,raw,echo=0 TCP:192.168.1.50:4000
+```
+
+For pyserial, use `socket://192.168.1.50:4000`. Raw TCP passes bytes unchanged,
+including `0xff`, but cannot change the remote UART settings or modem signals.
+The configured raw format is applied at startup and again when a raw client
+connects, so it does not inherit changes made by an RFC2217 client. Hardware
+flow control is disabled and RTS/DTR are deasserted for raw sessions.
+
+Do not connect a raw client to the RFC2217 port: Telnet negotiation and
+escaping will interfere with the data. A socat PTY-to-TCP relay also cannot
+forward local serial settings or RTS/DTR changes. Use an RFC2217-aware client
+or bridge when those controls are needed, such as for ESP flashing.
 
 ### ESP flashing
 

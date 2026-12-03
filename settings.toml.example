@@ -6,3 +6,13 @@ CIRCUITPY_WIFI_PASSWORD = "your-password"
 
 RFC2217_UART0_PORT = 2217
 RFC2217_UART1_PORT = 2218
+
+# Optional raw TCP listeners. UART1 is available on Pico W boards only.
+# RAW_UART0_PORT = 4000
+# RAW_UART1_PORT = 4001
+
+# Raw UART settings (defaults shown; use UART1 for the second Pico UART).
+# RAW_UART0_BAUDRATE = 115200
+# RAW_UART0_BITS = 8
+# RAW_UART0_PARITY = "N"
+# RAW_UART0_STOPBITS = 1
