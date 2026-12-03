@@ -7,10 +7,54 @@ import os
 import time
 
 import board
+import digitalio
 import socketpool
 import supervisor
 import wifi
 from rfc2217_server import Listener
+
+
+class ActivityLED:
+    def __init__(self):
+        self.pixel = board.board_id == "lolin_c3_mini"
+        self.inverted = board.board_id == "makergo_esp32c3_supermini"
+        self.pin = digitalio.DigitalInOut(board.LED)
+        try:
+            self.pin.switch_to_output(value=self.inverted)
+            if self.pixel:
+                import neopixel_write
+
+                self.write_pixel = neopixel_write.neopixel_write
+            self.on = None
+            self.set(False)
+            self.last_activity = None
+        except Exception:
+            self.pin.deinit()
+            raise
+
+    def set(self, on):
+        if self.on == on:
+            return
+        if self.pixel:
+            self.write_pixel(self.pin, b"\x00\x10\x00" if on else b"\x00\x00\x00")
+        else:
+            self.pin.value = on != self.inverted
+        self.on = on
+
+    def update(self, active):
+        now = time.monotonic()
+        if active:
+            self.last_activity = now
+        self.set(
+            active
+            or (self.last_activity is not None and now - self.last_activity < 0.05)
+        )
+
+    def close(self):
+        try:
+            self.set(False)
+        finally:
+            self.pin.deinit()
 
 
 def create_ports():
@@ -67,7 +111,9 @@ def main():
     if not ssid and not wifi.radio.connected:
         raise ValueError("Set CIRCUITPY_WIFI_SSID in settings.toml")
     ports = create_ports()
+    led = None
     try:
+        led = ActivityLED()
         tcp_ports = [int(os.getenv("RFC2217_UART0_PORT", "2217"))]
         if len(ports) == 2:
             tcp_ports.append(int(os.getenv("RFC2217_UART1_PORT", "2218")))
@@ -99,18 +145,25 @@ def main():
                 print("RFC2217:", wifi.radio.ipv4_address, "ports", tcp_ports)
                 print("Raw TCP ports:", [item[0] for item in raw_configs])
                 while wifi.radio.connected:
+                    active = False
                     for listener in listeners:
-                        listener.step()
+                        active = listener.step() or active
+                    led.update(active)
                     time.sleep(0.001)
             except (OSError, ConnectionError) as error:
                 print("Network error:", error)
             finally:
                 for listener in listeners:
                     listener.close()
+                led.set(False)
             time.sleep(2)
     finally:
-        for port in ports:
-            port.close()
+        try:
+            if led is not None:
+                led.close()
+        finally:
+            for port in ports:
+                port.close()
 
 
 if __name__ == "__main__":

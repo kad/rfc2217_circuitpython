@@ -56,6 +56,10 @@ class UART:
     def reset_input_buffer(self):
         self.rx[:] = b""
 
+    @property
+    def in_waiting(self):
+        return len(self.rx)
+
 
 @pytest.fixture
 def port(monkeypatch):
@@ -106,6 +110,73 @@ def test_esp_format_and_bounded_output(port):
     assert not port.uart.rx
 
 
+def test_esp_activity_pending(port):
+    assert not port.activity_pending
+    port.write(b"x")
+    assert port.activity_pending
+    port.discard_output()
+    port.uart.rx.extend(b"x")
+    assert port.activity_pending
+    port.uart.rx.clear()
+    assert not port.activity_pending
+
+
+@pytest.mark.parametrize(
+    "board_id,inverted,pixel",
+    [
+        ("raspberry_pi_pico_w", False, False),
+        ("raspberry_pi_pico2_w", False, False),
+        ("makergo_esp32c3_supermini", True, False),
+        ("lolin_c3_mini", False, True),
+    ],
+)
+def test_activity_led(monkeypatch, board_id, inverted, pixel):
+    monkeypatch.setitem(
+        sys.modules, "board", SimpleNamespace(board_id=board_id, LED="led")
+    )
+    monkeypatch.setitem(sys.modules, "digitalio", SimpleNamespace(DigitalInOut=Pin))
+    for name in ("socketpool", "supervisor", "wifi"):
+        monkeypatch.setitem(sys.modules, name, SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "rfc2217_server", SimpleNamespace(Listener=None))
+    pixels = []
+    monkeypatch.setitem(
+        sys.modules,
+        "neopixel_write",
+        SimpleNamespace(neopixel_write=lambda pin, value: pixels.append(value)),
+    )
+    spec = importlib.util.spec_from_file_location(
+        "firmware_code", Path(__file__).resolve().parents[1] / "firmware" / "code.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    clock = [0.0]
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    led = module.ActivityLED()
+    assert not led.on
+    if pixel:
+        assert pixels == [b"\x00\x00\x00"]
+    else:
+        assert led.pin.value is inverted
+    led.update(True)
+    assert led.on
+    if pixel:
+        assert pixels[-1] == b"\x00\x10\x00"
+    else:
+        assert led.pin.value is not inverted
+    led.update(True)
+    if pixel:
+        assert len(pixels) == 2
+    clock[0] = 0.049
+    led.update(False)
+    assert led.on
+    clock[0] = 0.051
+    led.update(False)
+    assert not led.on
+    led.update(True)
+    led.close()
+    assert not led.on and led.pin.closed
+
+
 def test_hardware_flow_requests_report_disabled(port):
     class Socket:
         def setblocking(self, value):
@@ -129,6 +200,7 @@ def test_esp_board_selects_one_port_and_expected_pins(monkeypatch, board_id):
         board_id=board_id, IO21="21", IO20="20", IO0="0", IO1="1", IO3="3"
     )
     monkeypatch.setitem(sys.modules, "board", board)
+    monkeypatch.setitem(sys.modules, "digitalio", SimpleNamespace(DigitalInOut=Pin))
     monkeypatch.setitem(sys.modules, "socketpool", SimpleNamespace())
     monkeypatch.setitem(sys.modules, "supervisor", SimpleNamespace())
     monkeypatch.setitem(sys.modules, "wifi", SimpleNamespace())
@@ -157,6 +229,11 @@ def test_esp_board_selects_one_port_and_expected_pins(monkeypatch, board_id):
             closed.append("listener")
 
     monkeypatch.setattr(module, "create_ports", lambda: [fake_port])
+    monkeypatch.setattr(
+        module,
+        "ActivityLED",
+        lambda: SimpleNamespace(set=lambda _: None, close=lambda: None),
+    )
     monkeypatch.setattr(module, "Listener", FakeListener)
     monkeypatch.setattr(
         module,

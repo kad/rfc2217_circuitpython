@@ -131,6 +131,8 @@ password and a trusted network; it is separate from the RFC2217 ports.
 The console prints the IP address and listening ports. The server reuses a Wi-Fi
 connection established by CircuitPython at boot; it calls `wifi.radio.connect()`
 only if disconnected.
+The onboard LED lights during traffic and while data is queued, then turns off
+after a short idle period.
 It recreates listeners after a Wi-Fi disconnect and retries connection failures.
 Wi-Fi power saving is disabled for lower latency, at the cost of higher power
 consumption. Filesystem auto-reload is disabled while running, so later code

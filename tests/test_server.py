@@ -46,6 +46,7 @@ class Port:
         self.received = bytearray()
         self.rx = bytearray()
         self.events = []
+        self.activity_pending = False
 
     def configure(self, name, value):
         allowed = {"bits": (5, 6, 7, 8), "parity": (1, 2, 3), "stop": (1, 2)}
@@ -119,6 +120,100 @@ def session():
     result.outgoing.clear()
     result.port.events.clear()
     return result
+
+
+@pytest.mark.parametrize("raw", [False, True])
+def test_session_activity_and_blocked_queues(raw):
+    port, sock = Port(), Socket()
+    session = Session(port, sock, () if raw else None)
+    session.outgoing.clear()
+    assert not session.step()
+    sock.incoming.extend(b"data")
+    assert session.step()
+    assert not session.step()
+    port.rx.extend(b"serial")
+    sock.block_send = True
+    assert session.step()
+    assert session.outgoing
+    assert session.step()
+    sock.block_send = False
+    assert session.step()
+    assert not session.step()
+    port.activity_pending = True
+    assert session.step()
+    port.activity_pending = False
+    assert not session.step()
+
+
+def test_listener_reports_discarded_uart_data():
+    port = Port()
+    listener = Listener(socket, port, 0)
+    try:
+        assert not listener.step()
+        port.rx.extend(b"stale")
+        assert listener.step()
+        assert not listener.step()
+        port.activity_pending = True
+        assert listener.step()
+    finally:
+        listener.close()
+
+
+def test_main_combines_activity_from_both_listeners(monkeypatch):
+    from firmware import rfc2217_server
+
+    for name in ("board", "digitalio", "socketpool", "supervisor", "wifi"):
+        monkeypatch.setitem(sys.modules, name, SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "rfc2217_server", rfc2217_server)
+    spec = importlib.util.spec_from_file_location(
+        "firmware_code", Path(__file__).resolve().parents[1] / "firmware" / "code.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    for number in (0, 1):
+        monkeypatch.delenv(f"RAW_UART{number}_PORT", raising=False)
+        monkeypatch.delenv(f"RFC2217_UART{number}_PORT", raising=False)
+
+    ports = [SimpleNamespace(close=lambda: None) for _ in range(2)]
+    calls = [0, 0]
+    states = []
+
+    class FakeListener:
+        def __init__(self, pool, port, *args):
+            self.index = ports.index(port) if port is ports[0] else 1
+
+        def step(self):
+            index = self.index
+            calls[index] += 1
+            return (index, calls[index]) in ((0, 1), (1, 2))
+
+        def close(self):
+            pass
+
+    def sleep(_):
+        if len(states) == 3:
+            raise KeyboardInterrupt
+
+    led = SimpleNamespace(update=states.append, set=lambda _: None, close=lambda: None)
+    monkeypatch.setattr(module, "create_ports", lambda: ports)
+    monkeypatch.setattr(module, "ActivityLED", lambda: led)
+    monkeypatch.setattr(module, "Listener", FakeListener)
+    monkeypatch.setattr(
+        module, "socketpool", SimpleNamespace(SocketPool=lambda _: None)
+    )
+    monkeypatch.setattr(module, "time", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(
+        module,
+        "wifi",
+        SimpleNamespace(
+            radio=SimpleNamespace(connected=True, ipv4_address="127.0.0.1"),
+            PowerManagement=SimpleNamespace(NONE="none"),
+        ),
+    )
+    with pytest.raises(KeyboardInterrupt):
+        module.main()
+    assert states == [True, True, False]
+    assert calls == [3, 3]
 
 
 @pytest.mark.parametrize("fragment", [1, 2, 3, 7, 512])
@@ -458,6 +553,7 @@ def test_raw_enabled_only_for_second_uart(monkeypatch):
     from firmware import rfc2217_server
 
     monkeypatch.setitem(sys.modules, "board", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "digitalio", SimpleNamespace())
     monkeypatch.setitem(sys.modules, "socketpool", SimpleNamespace())
     monkeypatch.setitem(sys.modules, "supervisor", SimpleNamespace())
     monkeypatch.setitem(sys.modules, "wifi", SimpleNamespace())
@@ -506,6 +602,13 @@ def test_raw_enabled_only_for_second_uart(monkeypatch):
         time.sleep(seconds)
 
     monkeypatch.setattr(module, "create_ports", lambda: ports)
+    monkeypatch.setattr(
+        module,
+        "ActivityLED",
+        lambda: SimpleNamespace(
+            update=lambda _: None, set=lambda _: None, close=lambda: None
+        ),
+    )
     monkeypatch.setattr(module, "Listener", create_listener)
     monkeypatch.setattr(
         module, "socketpool", SimpleNamespace(SocketPool=lambda _: socket)

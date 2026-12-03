@@ -195,20 +195,22 @@ class Session:
 
     def _send(self):
         if not self.outgoing:
-            return
+            return False
         try:
             sent = self.sock.send(self.outgoing)
         except OSError as error:
             if would_block(error):
-                return
+                return False
             raise
         if sent == 0:
             raise OSError("connection closed")
         self.outgoing[:sent] = b""
+        return True
 
     def step(self):
+        active = False
         self.port.service()
-        self._send()
+        active = self._send()
         count = min(self.port.write_space, len(self.buffer))
         if count:
             try:
@@ -219,6 +221,7 @@ class Session:
             else:
                 if received == 0:
                     raise OSError("connection closed")
+                active = True
                 data = memoryview(self.buffer)[:received]
                 if self.raw:
                     self.port.write(data)
@@ -228,12 +231,14 @@ class Session:
         if not self.suspended and len(self.outgoing) < MAX_PENDING - 1024:
             data = self.port.read(512)
             if data:
+                active = True
                 self._queue(data if self.raw else data.replace(b"\xff", b"\xff\xff"))
         if not self.raw and (
             self.local.get(COM_PORT) is True or self.remote.get(COM_PORT) is True
         ):
             self.notify_modem()
-        self._send()
+        active = self._send() or active
+        return active or bool(self.outgoing) or self.port.activity_pending
 
     def close(self):
         if not self.closed:
@@ -310,12 +315,14 @@ class Listener:
             self._accept(self.raw_sock, self.raw_settings)
         if self.session is not None:
             try:
-                self.session.step()
+                return self.session.step()
             except OSError:
                 self.session.close()
                 self.session = None
         else:
-            self.port.read(512)  # Discard stale UART traffic without an owner.
+            data = self.port.read(512)  # Discard stale UART traffic without an owner.
+            return bool(data) or self.port.activity_pending
+        return False
 
     def close(self):
         try:

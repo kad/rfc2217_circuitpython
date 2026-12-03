@@ -130,6 +130,14 @@ class PicoUART:
     def write_space(self):
         return 8192 - len(self._pending)
 
+    @property
+    def activity_pending(self):
+        return bool(
+            self._pending
+            or self.uart.in_waiting
+            or int.from_bytes(self._flags[:], "little") & 0x08
+        )
+
     def service(self):
         # CTS-controlled writes must fit the empty FIFO to avoid blocking.
         # Without CTS, allow larger writes with roughly 4 ms of wire time.

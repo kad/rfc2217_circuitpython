@@ -33,6 +33,7 @@ class UART:
         self.baudrate = kwargs["baudrate"]
         self.closed = False
         self.written = bytearray()
+        self.in_waiting = 0
 
     def deinit(self):
         self.closed = True
@@ -92,6 +93,20 @@ def test_active_low_outputs_and_cts(port):
     port.close()
     assert port._rts.value is True
     assert port._dtr.value is True
+
+
+def test_activity_pending_includes_queues_and_transmitting(port):
+    assert not port.activity_pending
+    port.write(b"x")
+    assert port.activity_pending
+    port.discard_output()
+    port.uart.in_waiting = 1
+    assert port.activity_pending
+    port.uart.in_waiting = 0
+    port._flags[0] |= 0x08
+    assert port.activity_pending
+    port._flags[0] &= ~0x08
+    assert not port.activity_pending
 
 
 def test_reconfiguration_preserves_control_outputs(port):

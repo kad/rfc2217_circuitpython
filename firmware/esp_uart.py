@@ -98,6 +98,10 @@ class ESPUART:
     def write_space(self):
         return 8192 - len(self._pending)
 
+    @property
+    def activity_pending(self):
+        return bool(self._pending or self.uart.in_waiting)
+
     def service(self):
         if self._pending:
             # ESP busio writes wait until the entire chunk has left the UART.
