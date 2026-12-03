@@ -131,10 +131,11 @@ class PicoUART:
         return 8192 - len(self._pending)
 
     def service(self):
-        # busio writes block forever if CTS stops a full FIFO. Only fill an
-        # empty 32-byte PL011 FIFO; these writes cannot wait on CTS.
+        # CTS-controlled writes must fit the empty FIFO to avoid blocking.
+        # Without CTS, allow larger writes with roughly 4 ms of wire time.
         if self._pending and int.from_bytes(self._flags[:], "little") & 0x80:
-            count = min(32, len(self._pending))
+            limit = 32 if self.cts_flow else min(256, max(32, self.baudrate // 2500))
+            count = min(limit, len(self._pending))
             written = self.uart.write(memoryview(self._pending)[:count]) or 0
             self._pending[:written] = b""
 

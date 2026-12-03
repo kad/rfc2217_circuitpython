@@ -145,3 +145,21 @@ def test_stalled_fifo_does_not_block_and_transmit_purge_clears_queue(port):
     assert not port._pending
     with pytest.raises(OSError, match="queue full"):
         port.write(b"x" * 8193)
+
+
+@pytest.mark.parametrize("baudrate,limit", [(9600, 32), (115200, 46), (921600, 256)])
+def test_manual_flow_writes_are_bounded_by_baudrate(port, baudrate, limit):
+    port.configure("baudrate", baudrate)
+    payload = bytes(range(256)) * 2
+    port.write(payload)
+    port._flags[:] = b"\x00\x00\x00\x00"
+    port.service()
+    assert not port.uart.written
+    port._flags[:] = b"\x80\x00\x00\x00"
+    port.service()
+    assert port.uart.written == payload[:limit]
+    assert port._pending == payload[limit:]
+    port.set_flow(True, False)
+    port.service()
+    assert port.uart.written == payload[limit : limit + 32]
+    assert port._pending == payload[limit + 32 :]

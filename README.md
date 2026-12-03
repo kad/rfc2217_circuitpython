@@ -239,8 +239,8 @@ Leave hardware flow control disabled for esptool.
   inputs are not implemented. Line/error notifications report zero.
 - Per UART: an 8 KiB receive ring, an 8 KiB transmit queue, and at most 16 KiB
   queued TCP output. A full transmit queue applies TCP backpressure. Without
-  working hardware flow control, sustained incoming UART traffic can overflow
-  the receive buffers when a client stops reading.
+  working hardware flow control, sustained high-speed UART input can lose data,
+  even while the client is reading.
 - Hardware flow changes and data-format changes recreate `busio.UART`. Make them
   **only while idle**: receive/FIFO data can be lost and RTS can briefly change.
   Baud-rate changes can also disturb traffic in progress. Pyserial may resend
@@ -249,19 +249,13 @@ Leave hardware flow control disabled for esptool.
   not a UART transmit-complete barrier. Purging cannot retract bytes already
   handed to TCP or the hardware transmit FIFO.
 
-CircuitPython's RP2 UART writes can block indefinitely behind CTS. The adapter
-reads the UART FIFO status and only writes up to 32 bytes into an empty
-FIFO. This keeps both ports responsive when one CTS is deasserted. Read-only
-`memorymap` access also samples CTS/RTS while the UART owns those pins. The
-GPIO input register and UART FIFO layout are shared by RP2040 and RP2350,
-but their UART base addresses differ and are selected automatically.
-ESP32-C3 `busio.UART.write()` waits for transmission to complete, so its adapter
-does not enable hardware flow control and writes small chunks to limit blocking.
+UART writes are bounded to keep both ports responsive, including when Pico CTS
+is deasserted. ESP32-C3 hardware flow control is disabled because CircuitPython
+writes can block behind CTS.
 
 ## Tests
 
-Host-side protocol and adapter tests cover both UARTs on both chip families,
-ESP32-C3 behavior, and two real pyserial RFC2217 clients:
+Run the host-side tests and lint checks:
 
 ```sh
 python3 -m pip install -r requirements-dev.txt
@@ -270,15 +264,8 @@ ruff check .
 ruff format --check .
 ```
 
-When esptool and its dependencies are installed or available on `PYTHONPATH`,
-the suite also checks its RFC2217 reset strategies, baud change, purge, and
-binary traffic. Otherwise that test is skipped.
+Esptool integration tests run when esptool and its dependencies are available;
+otherwise they are skipped.
 
-Hardware checks on Pico 2 W with CircuitPython 10.3.2 included bidirectional
-UART0 transfers through `/dev/ttyUSB0` at 115200 and 921600 baud, UART1 peripheral
-internal loopback, all four manual RTS/DTR combinations on both ports, and
-hardware CTS stall/resume without blocking the other UART. No ESP was attached,
-so ESP flashing and external UART1 wiring have not been tested. Pico W and the
-ESP32-C3 boards have host-side tests but have not been tested on physical hardware.
-Esptool 5.7.0 reset commands, baud changes, and binary traffic were also tested
-against the Pico server without an ESP target.
+Hardware-tested on Pico 2 W. Pico W and ESP32-C3 boards have host-side tests only.
+Flashing a physical ESP target has not been tested.
